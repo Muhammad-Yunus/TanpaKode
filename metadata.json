@@ -1,0 +1,6 @@
+{
+  "name": "TanpaKode",
+  "description": "Visual no-code application development environment with drag-and-drop dashboards, tables, forms, client/server logic flows, data model & query builder, and RF coverage mapping.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
