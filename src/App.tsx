@@ -434,9 +434,11 @@ export default function App() {
           : type === 'rf_map'
           ? { title: 'RF Coverage Map', propagationModel: 'COST231_HATA', showHeatmap: true, showSectors: true, heightPx: 360 }
           : type === 'table'
-          ? { title: 'RF Base Stations' }
+          ? { title: '' }
+          : type === 'list'
+          ? { title: '' }
           : type === 'form'
-          ? { title: 'RF Site Form', submitLabel: 'Save Site' }
+          ? { title: 'Detail Form', submitLabel: 'Submit' }
           : {},
       styles: type === 'container' ? { columns: 2 } : {},
       children: type === 'container' ? [] : undefined,
@@ -1255,6 +1257,7 @@ export default function App() {
               allScreens={workspace.screens}
               actions={workspace.actions}
               entities={workspace.entities}
+              structures={workspace.structures}
               recordsByEntity={workspace.recordsByEntity}
               queries={workspace.queries}
               rfSites={workspace.rfSites}
@@ -1276,6 +1279,48 @@ export default function App() {
                 if (act) handleRunAction(act, ctx);
               }}
               onOpenOrCreateButtonAction={handleOpenOrCreateButtonAction}
+              onSaveEntityRecord={async (entityId, data, recordId) => {
+                if (recordId) {
+                  const { record } = await api.updateEntityRecord(
+                    workspace.app.id,
+                    entityId,
+                    recordId,
+                    data
+                  );
+                  setWorkspace((prev) => {
+                    if (!prev) return prev;
+                    const existing = prev.recordsByEntity[entityId] || [];
+                    const next = {
+                      ...prev,
+                      recordsByEntity: {
+                        ...prev.recordsByEntity,
+                        [entityId]: existing.map((r) => (r.id === record.id ? record : r)),
+                      },
+                    };
+                    runScreenFetchData(activeScreen.id, next);
+                    return next;
+                  });
+                } else {
+                  const { record } = await api.createEntityRecord(
+                    workspace.app.id,
+                    entityId,
+                    data
+                  );
+                  setWorkspace((prev) => {
+                    if (!prev) return prev;
+                    const existing = prev.recordsByEntity[entityId] || [];
+                    const next = {
+                      ...prev,
+                      recordsByEntity: {
+                        ...prev.recordsByEntity,
+                        [entityId]: [record, ...existing],
+                      },
+                    };
+                    runScreenFetchData(activeScreen.id, next);
+                    return next;
+                  });
+                }
+              }}
               onSaveRfSite={async (sitePayload) => {
                 if (sitePayload.id) {
                   const { rfSite } = await api.updateRfSite(

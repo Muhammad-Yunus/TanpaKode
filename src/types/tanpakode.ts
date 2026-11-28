@@ -130,6 +130,7 @@ export interface WidgetNode {
   styles: WidgetStyles;
   binding?: {
     entityId?: string;
+    structureId?: string;
     queryId?: string;
     field?: string;
     variableName?: string;

@@ -1632,6 +1632,64 @@ async function startServer() {
     }
   });
 
+  app.put(
+    '/api/apps/:appId/entities/:entityId/records/:recordId',
+    requireAuth,
+    async (req: AuthedRequest, res, next) => {
+      try {
+        const appId = String(req.params.appId);
+        const entityId = String(req.params.entityId);
+        const recordId = String(req.params.recordId);
+        const owned = await requireOwnedApp(appId, req.user!.id);
+        if (!owned) {
+          res.status(404).json({ error: 'App not found.' });
+          return;
+        }
+
+        const [ent] = await db
+          .select()
+          .from(tkEntities)
+          .where(and(eq(tkEntities.id, entityId), eq(tkEntities.appId, appId)))
+          .limit(1);
+        if (!ent) {
+          res.status(404).json({ error: 'Entity not found.' });
+          return;
+        }
+
+        const data = z.record(z.string(), z.unknown()).safeParse(req.body.data);
+        if (!data.success) {
+          res.status(400).json({ error: 'Invalid record data.' });
+          return;
+        }
+
+        const [updated] = await db
+          .update(tkEntityRecords)
+          .set({ dataJson: data.data, updatedAt: new Date() })
+          .where(
+            and(eq(tkEntityRecords.id, recordId), eq(tkEntityRecords.entityId, entityId))
+          )
+          .returning();
+
+        if (!updated) {
+          res.status(404).json({ error: 'Record not found.' });
+          return;
+        }
+
+        res.json({
+          record: {
+            id: updated.id,
+            entityId: updated.entityId,
+            data: updated.dataJson,
+            createdAt: updated.createdAt,
+            updatedAt: updated.updatedAt,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   app.delete(
     '/api/apps/:appId/entities/:entityId/records/:recordId',
     requireAuth,

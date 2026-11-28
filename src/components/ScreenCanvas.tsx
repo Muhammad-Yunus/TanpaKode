@@ -12,6 +12,7 @@ import type {
   TkEntityRecord,
   TkQuery,
   TkScreen,
+  TkStructure,
   UserProfile,
   WidgetNode,
   WidgetStyles,
@@ -109,6 +110,7 @@ interface ScreenCanvasProps {
   allScreens: TkScreen[];
   actions: TkAction[];
   entities: TkEntity[];
+  structures?: TkStructure[];
   recordsByEntity: Record<string, TkEntityRecord[]>;
   queries?: TkQuery[];
   rfSites: RfSite[];
@@ -124,6 +126,11 @@ interface ScreenCanvasProps {
   onSwitchScreen: (screenId: string) => void;
   onRunClientAction: (actionId: string, contextVars?: Record<string, unknown>) => void;
   onOpenOrCreateButtonAction?: (widget: WidgetNode) => void;
+  onSaveEntityRecord?: (
+    entityId: string,
+    data: Record<string, unknown>,
+    recordId?: string
+  ) => Promise<void>;
   onSaveRfSite: (site: Partial<RfSite> & { id?: string }) => Promise<void>;
   onDeleteRfSite: (siteId: string) => Promise<void>;
 }
@@ -154,6 +161,7 @@ export function ScreenCanvas({
   allScreens,
   actions,
   entities,
+  structures = [],
   recordsByEntity,
   queries = [],
   rfSites,
@@ -169,6 +177,7 @@ export function ScreenCanvas({
   onSwitchScreen,
   onRunClientAction,
   onOpenOrCreateButtonAction,
+  onSaveEntityRecord,
   onSaveRfSite,
   onDeleteRfSite,
 }: ScreenCanvasProps) {
@@ -179,6 +188,9 @@ export function ScreenCanvas({
 
   const [editingSiteId, setEditingSiteId] = useState<string | null>(null);
   const [siteDraft, setSiteDraft] = useState<Omit<RfSite, 'id' | 'appId' | 'updatedAt'>>(DEFAULT_SITE_DRAFT);
+  const [genericFormDrafts, setGenericFormDrafts] = useState<Record<string, Record<string, unknown>>>({});
+  const [genericEditingIds, setGenericEditingIds] = useState<Record<string, string | null>>({});
+  const [genericFormFeedback, setGenericFormFeedback] = useState<Record<string, { ok: boolean; text: string } | null>>({});
   const [formSaving, setFormSaving] = useState(false);
   const [formFeedback, setFormFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -1054,7 +1066,15 @@ export function ScreenCanvas({
           >
             <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 bg-[#F8F9FA] border-b border-[#E5E7EB]">
               <div className="text-[12.5px] font-semibold text-[#111827] flex items-center gap-2">
-                <span>{String(widget.props.title || widget.name)}</span>
+                <span>
+                  {(() => {
+                    const rawTitle = String(widget.props.title || '').trim();
+                    if (!rawTitle || (rawTitle === 'RF Base Stations' && !isRfSiteShape)) {
+                      return sourceLabel && sourceLabel !== 'No Source' ? sourceLabel : 'Data Table';
+                    }
+                    return rawTitle;
+                  })()}
+                </span>
                 <span className="text-[10.5px] font-mono font-normal text-[#0F766E]">
                   {fetchLoading ? 'Fetching OnReady...' : `${sourceLabel} · ${filteredRows.length} rows`}
                 </span>
@@ -1168,271 +1188,668 @@ export function ScreenCanvas({
           );
         }
 
-        // Detail Form bound to RfSite PostgreSQL record
+        // Check if bound specifically to RfSite entity or starter RfSiteDetailForm
+        const srcExpr = String(
+          widget.binding?.sourceExpression || widget.props.sourceExpression || ''
+        ).trim();
+
+        let boundEntity: TkEntity | undefined = widget.binding?.entityId
+          ? entities.find((en) => en.id === widget.binding?.entityId)
+          : undefined;
+        let boundStructure: TkStructure | undefined = widget.binding?.structureId
+          ? structures.find((st) => st.id === widget.binding?.structureId)
+          : undefined;
+        let boundVariable = widget.binding?.variableName
+          ? screen.variables.find((v) => v.name === widget.binding?.variableName)
+          : undefined;
+
+        if (srcExpr.startsWith('entity:')) {
+          const eid = srcExpr.slice(7);
+          boundEntity = entities.find((en) => en.id === eid || en.name === eid) || boundEntity;
+        } else if (srcExpr.startsWith('structure:')) {
+          const sid = srcExpr.slice(10);
+          boundStructure = structures.find((st) => st.id === sid || st.name === sid) || boundStructure;
+        } else if (!boundEntity && !boundStructure && srcExpr) {
+          const matchingVar = screen.variables.find((v) => v.name === srcExpr);
+          if (matchingVar) {
+            boundVariable = matchingVar;
+          }
+        }
+
+        if (boundVariable?.typeSpec?.targetKind === 'entity' && boundVariable.typeSpec.targetId) {
+          boundEntity =
+            entities.find((en) => en.id === boundVariable!.typeSpec!.targetId) || boundEntity;
+        } else if (
+          boundVariable?.typeSpec?.targetKind === 'structure' &&
+          boundVariable.typeSpec.targetId
+        ) {
+          boundStructure =
+            structures.find((st) => st.id === boundVariable!.typeSpec!.targetId) || boundStructure;
+        }
+
+        const isRfSiteForm =
+          widget.name === 'RfSiteDetailForm' || boundEntity?.name === 'RfSite';
+
+        if (isRfSiteForm) {
+          return wrapSelectable(
+            <form
+              onSubmit={(e) => handleFormSubmit(e, widget.onClickActionId)}
+              style={widgetStyle}
+              className={`bg-white border border-[#E5E7EB] rounded-[4px] p-4 space-y-4 ${customClass}`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E5E7EB]">
+                <div>
+                  <h3 className="text-[14px] font-semibold text-[#111827]">
+                    {editingSiteId ? `Edit RF Site: ${siteDraft.siteCode}` : 'Register New RF Site'}
+                  </h3>
+                  <p className="text-[11.5px] text-[#6B7280]">
+                    Bound to PostgreSQL entity RfSite · Validates via Client Action ValidateRfSite
+                  </p>
+                </div>
+                {rfSites.length > 0 && (
+                  <select
+                    aria-label="Load existing site"
+                    value={editingSiteId || ''}
+                    onChange={(e) => {
+                      const found = rfSites.find((s) => s.id === e.target.value);
+                      if (found) openSiteInForm(found);
+                      else {
+                        setEditingSiteId(null);
+                        setSiteDraft(DEFAULT_SITE_DRAFT);
+                      }
+                    }}
+                    className="h-8 px-2.5 text-[12px] bg-white border border-[#D1D5DB] rounded-[3px]"
+                  >
+                    <option value="">+ New RF Site</option>
+                    {rfSites.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.siteCode} — {s.siteName}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              {formFeedback && (
+                <div
+                  className={`px-3 py-2 rounded-[3px] text-[12px] flex items-center gap-2 border ${
+                    formFeedback.ok
+                      ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+                      : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
+                  }`}
+                >
+                  {formFeedback.ok ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{formFeedback.text}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-[12px]">
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Site Code</span>
+                  <input
+                    type="text"
+                    required
+                    value={siteDraft.siteCode}
+                    onChange={(e) => setSiteDraft({ ...siteDraft, siteCode: e.target.value })}
+                    placeholder="e.g. JKT-CTR-009"
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Site Name</span>
+                  <input
+                    type="text"
+                    required
+                    value={siteDraft.siteName}
+                    onChange={(e) => setSiteDraft({ ...siteDraft, siteName: e.target.value })}
+                    placeholder="Tower name"
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Region</span>
+                  <input
+                    type="text"
+                    required
+                    value={siteDraft.region}
+                    onChange={(e) => setSiteDraft({ ...siteDraft, region: e.target.value })}
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Technology</span>
+                  <select
+                    value={siteDraft.technology}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, technology: e.target.value as RfTechnology })
+                    }
+                    className="w-full h-8 px-2 border border-[#D1D5DB] rounded-[3px] bg-white focus:outline-none focus:border-[#0052CC]"
+                  >
+                    <option value="5G NR">5G NR</option>
+                    <option value="4G LTE">4G LTE</option>
+                    <option value="LoRaWAN">LoRaWAN</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Latitude</span>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    required
+                    value={siteDraft.latitude}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, latitude: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Longitude</span>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    required
+                    value={siteDraft.longitude}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, longitude: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Frequency (MHz)</span>
+                  <input
+                    type="number"
+                    required
+                    value={siteDraft.frequencyMhz}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, frequencyMhz: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Tx Power (dBm)</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    required
+                    value={siteDraft.txPowerDbm}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, txPowerDbm: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Antenna Gain (dBi)</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    required
+                    value={siteDraft.antennaGainDbi}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, antennaGainDbi: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Tower Height (m)</span>
+                  <input
+                    type="number"
+                    required
+                    value={siteDraft.antennaHeightM}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, antennaHeightM: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Azimuth (°)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="360"
+                    required
+                    value={siteDraft.azimuthDeg}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, azimuthDeg: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Beamwidth (°)</span>
+                  <input
+                    type="number"
+                    min="15"
+                    max="360"
+                    required
+                    value={siteDraft.beamwidthDeg}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, beamwidthDeg: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Clutter Model</span>
+                  <select
+                    value={siteDraft.clutterType}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, clutterType: e.target.value as RfClutterType })
+                    }
+                    className="w-full h-8 px-2 border border-[#D1D5DB] rounded-[3px] bg-white focus:outline-none focus:border-[#0052CC]"
+                  >
+                    <option value="Urban">Urban</option>
+                    <option value="Suburban">Suburban</option>
+                    <option value="Rural">Rural</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Operational Status</span>
+                  <select
+                    value={siteDraft.status}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, status: e.target.value as RfSiteStatus })
+                    }
+                    className="w-full h-8 px-2 border border-[#D1D5DB] rounded-[3px] bg-white focus:outline-none focus:border-[#0052CC]"
+                  >
+                    <option value="Active">Active</option>
+                    <option value="Maintenance">Maintenance</option>
+                    <option value="Planned">Planned</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="block font-medium text-[#374151] mb-1">Traffic Load (%)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    required
+                    value={siteDraft.trafficLoadPct}
+                    onChange={(e) =>
+                      setSiteDraft({ ...siteDraft, trafficLoadPct: Number(e.target.value) })
+                    }
+                    className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
+                  />
+                </label>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E5E7EB]">
+                <button
+                  type="submit"
+                  disabled={formSaving}
+                  className="h-9 px-4 bg-[#0052CC] hover:bg-[#0747A6] text-white text-[12.5px] font-semibold rounded-[3px] cursor-pointer disabled:opacity-60"
+                >
+                  {formSaving
+                    ? 'Saving to PostgreSQL...'
+                    : String(widget.props.submitLabel || 'Save RF Site')}
+                </button>
+              </div>
+            </form>
+          );
+        }
+
+        // Dynamic Record-Driven Form (Entity, Structure, Screen Variable, FetchData Record, or JSON)
+        let suppliedRecord: Record<string, unknown> | null = null;
+        if (srcExpr && !srcExpr.startsWith('entity:') && !srcExpr.startsWith('structure:')) {
+          if (srcExpr.startsWith('{')) {
+            try {
+              const parsed = JSON.parse(srcExpr);
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                suppliedRecord = parsed as Record<string, unknown>;
+              }
+            } catch {
+              // ignore malformed literal
+            }
+          } else {
+            const resolved = resolveScopePath(srcExpr);
+            if (Array.isArray(resolved) && resolved[0] && typeof resolved[0] === 'object') {
+              suppliedRecord = resolved[0] as Record<string, unknown>;
+            } else if (resolved && typeof resolved === 'object') {
+              suppliedRecord = resolved as Record<string, unknown>;
+            } else if (boundVariable?.defaultValue?.trim().startsWith('{')) {
+              try {
+                const parsed = JSON.parse(boundVariable.defaultValue);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                  suppliedRecord = parsed as Record<string, unknown>;
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+        } else if (widget.binding?.variableName) {
+          const resolved = resolveScopePath(widget.binding.variableName);
+          if (resolved && typeof resolved === 'object' && !Array.isArray(resolved)) {
+            suppliedRecord = resolved as Record<string, unknown>;
+          }
+        }
+
+        type DynamicFormField = {
+          name: string;
+          dataType: string;
+          isMandatory?: boolean;
+          defaultValue?: string;
+        };
+
+        let formFields: DynamicFormField[] = [];
+        let sourceTitle = '';
+        let sourceSub = 'Unbound Form · Select an Entity, Structure, or Record in Properties';
+
+        if (boundEntity) {
+          sourceTitle = boundEntity.name;
+          sourceSub = `Bound to PostgreSQL Entity "${boundEntity.name}"`;
+          formFields = boundEntity.attributes
+            .filter((attr) => !(attr.isPrimaryKey && attr.name.toLowerCase() === 'id'))
+            .map((attr) => ({
+              name: attr.name,
+              dataType: attr.dataType,
+              isMandatory: attr.isMandatory,
+              defaultValue: attr.defaultValue,
+            }));
+        } else if (boundStructure) {
+          sourceTitle = boundStructure.name;
+          sourceSub = `Bound to Structure DTO "${boundStructure.name}"`;
+          formFields = boundStructure.attributes.map((attr) => ({
+            name: attr.name,
+            dataType: attr.dataType,
+            isMandatory: attr.isMandatory,
+            defaultValue: attr.defaultValue,
+          }));
+        } else if (suppliedRecord) {
+          sourceTitle = srcExpr || widget.binding?.variableName || 'Record';
+          sourceSub = `Bound to Record "${sourceTitle}"`;
+          formFields = Object.entries(suppliedRecord)
+            .filter(([k]) => k.toLowerCase() !== 'id')
+            .map(([k, val]) => ({
+              name: k,
+              dataType:
+                typeof val === 'boolean'
+                  ? 'Boolean'
+                  : typeof val === 'number'
+                  ? Number.isInteger(val)
+                    ? 'Integer'
+                    : 'Decimal'
+                  : 'Text',
+            }));
+        }
+
+        const entityRecords = boundEntity ? recordsByEntity[boundEntity.id] || [] : [];
+        const activeEditId = genericEditingIds[widget.id] ?? null;
+        const currentDraft = genericFormDrafts[widget.id] || {};
+        const currentFeedback = genericFormFeedback[widget.id] || null;
+        const formAction = widget.onClickActionId
+          ? actions.find((a) => a.id === widget.onClickActionId)
+          : null;
+
+        const getFieldValue = (field: DynamicFormField): unknown => {
+          if (field.name in currentDraft) return currentDraft[field.name];
+          if (suppliedRecord && field.name in suppliedRecord) return suppliedRecord[field.name];
+          if (field.defaultValue !== undefined && field.defaultValue !== '') {
+            if (field.dataType === 'Boolean') return field.defaultValue === 'true';
+            return field.defaultValue;
+          }
+          return field.dataType === 'Boolean' ? false : '';
+        };
+
+        const setFieldValue = (fieldName: string, val: unknown) => {
+          setGenericFormDrafts((prev) => ({
+            ...prev,
+            [widget.id]: {
+              ...(suppliedRecord || {}),
+              ...(prev[widget.id] || {}),
+              [fieldName]: val,
+            },
+          }));
+        };
+
+        const handleGenericSubmit = async (e: React.FormEvent) => {
+          e.preventDefault();
+          setGenericFormFeedback((prev) => ({ ...prev, [widget.id]: null }));
+          const payload: Record<string, unknown> = {};
+          for (const field of formFields) {
+            const raw = getFieldValue(field);
+            if (field.dataType === 'Boolean') {
+              payload[field.name] = Boolean(raw);
+            } else if (
+              field.dataType === 'Integer' ||
+              field.dataType === 'LongInteger' ||
+              field.dataType === 'Decimal' ||
+              field.dataType === 'Currency'
+            ) {
+              payload[field.name] = raw === '' || raw === null ? null : Number(raw);
+            } else {
+              payload[field.name] = raw ?? '';
+            }
+          }
+
+          setFormSaving(true);
+          try {
+            if (widget.onClickActionId) {
+              onRunClientAction(widget.onClickActionId, {
+                ...payload,
+                FormRecord: payload,
+              });
+            }
+            if (boundEntity && onSaveEntityRecord) {
+              await onSaveEntityRecord(boundEntity.id, payload, activeEditId || undefined);
+              setGenericFormFeedback((prev) => ({
+                ...prev,
+                [widget.id]: {
+                  ok: true,
+                  text: activeEditId
+                    ? `Updated ${boundEntity!.name} record in PostgreSQL.`
+                    : `Created new ${boundEntity!.name} record in PostgreSQL.`,
+                },
+              }));
+              if (!activeEditId) {
+                setGenericFormDrafts((prev) => ({ ...prev, [widget.id]: {} }));
+              }
+            } else if (widget.onClickActionId) {
+              setGenericFormFeedback((prev) => ({
+                ...prev,
+                [widget.id]: {
+                  ok: true,
+                  text: `Submitted form to ${formAction?.name || 'Action'}.`,
+                },
+              }));
+            } else {
+              setGenericFormFeedback((prev) => ({
+                ...prev,
+                [widget.id]: {
+                  ok: true,
+                  text: 'Form record validated (bind an Entity or OnSubmit Action to persist).',
+                },
+              }));
+            }
+          } catch (err) {
+            setGenericFormFeedback((prev) => ({
+              ...prev,
+              [widget.id]: {
+                ok: false,
+                text: err instanceof Error ? err.message : 'Failed to submit form.',
+              },
+            }));
+          } finally {
+            setFormSaving(false);
+          }
+        };
+
+        const rawFormTitle = String(widget.props.title || '').trim();
+        const resolvedTitle =
+          rawFormTitle && rawFormTitle !== 'RF Site Form' && rawFormTitle !== 'Detail Form'
+            ? rawFormTitle
+            : sourceTitle
+            ? activeEditId
+              ? `Edit ${sourceTitle}`
+              : `${sourceTitle} Form`
+            : 'Record Form';
+
         return wrapSelectable(
           <form
-            onSubmit={(e) => handleFormSubmit(e, widget.onClickActionId)}
+            onSubmit={handleGenericSubmit}
+            onDragOver={(e) => {
+              if (!isLivePreview) e.preventDefault();
+            }}
+            onDrop={(e) => {
+              if (isLivePreview) return;
+              e.preventDefault();
+              e.stopPropagation();
+              const wt = e.dataTransfer.getData('application/tanpakode-widget') as WidgetType;
+              if (wt) onDropNewWidget(wt, widget.slot, widget.id);
+            }}
             style={widgetStyle}
             className={`bg-white border border-[#E5E7EB] rounded-[4px] p-4 space-y-4 ${customClass}`}
           >
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E5E7EB]">
               <div>
-                <h3 className="text-[14px] font-semibold text-[#111827]">
-                  {editingSiteId ? `Edit RF Site: ${siteDraft.siteCode}` : 'Register New RF Site'}
-                </h3>
+                <h3 className="text-[14px] font-semibold text-[#111827]">{resolvedTitle}</h3>
                 <p className="text-[11.5px] text-[#6B7280]">
-                  Bound to PostgreSQL entity RfSite · Validates via Client Action ValidateRfSite
+                  {sourceSub}
+                  {formAction ? ` · OnSubmit: ${formAction.name}` : ''}
                 </p>
               </div>
-              {rfSites.length > 0 && (
+              {boundEntity && entityRecords.length > 0 && (
                 <select
-                  aria-label="Load existing site"
-                  value={editingSiteId || ''}
+                  aria-label={`Load existing ${boundEntity.name}`}
+                  value={activeEditId || ''}
                   onChange={(e) => {
-                    const found = rfSites.find((s) => s.id === e.target.value);
-                    if (found) openSiteInForm(found);
-                    else {
-                      setEditingSiteId(null);
-                      setSiteDraft(DEFAULT_SITE_DRAFT);
+                    const recId = e.target.value;
+                    if (!recId) {
+                      setGenericEditingIds((prev) => ({ ...prev, [widget.id]: null }));
+                      setGenericFormDrafts((prev) => ({ ...prev, [widget.id]: {} }));
+                    } else {
+                      const rec = entityRecords.find((r) => r.id === recId);
+                      if (rec) {
+                        setGenericEditingIds((prev) => ({ ...prev, [widget.id]: rec.id }));
+                        setGenericFormDrafts((prev) => ({
+                          ...prev,
+                          [widget.id]: { ...rec.data },
+                        }));
+                      }
                     }
+                    setGenericFormFeedback((prev) => ({ ...prev, [widget.id]: null }));
                   }}
                   className="h-8 px-2.5 text-[12px] bg-white border border-[#D1D5DB] rounded-[3px]"
                 >
-                  <option value="">+ New RF Site</option>
-                  {rfSites.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.siteCode} — {s.siteName}
-                    </option>
-                  ))}
+                  <option value="">+ New {boundEntity.name}</option>
+                  {entityRecords.map((rec, idx) => {
+                    const firstVal = Object.values(rec.data).find(
+                      (v) => v !== null && v !== undefined && String(v).trim() !== ''
+                    );
+                    return (
+                      <option key={rec.id} value={rec.id}>
+                        {firstVal ? String(firstVal) : `${boundEntity!.name} #${idx + 1}`}
+                      </option>
+                    );
+                  })}
                 </select>
               )}
             </div>
 
-            {formFeedback && (
+            {currentFeedback && (
               <div
                 className={`px-3 py-2 rounded-[3px] text-[12px] flex items-center gap-2 border ${
-                  formFeedback.ok
+                  currentFeedback.ok
                     ? 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
                     : 'bg-[#FEF2F2] border-[#FECACA] text-[#B91C1C]'
                 }`}
               >
-                {formFeedback.ok ? (
+                {currentFeedback.ok ? (
                   <CheckCircle2 className="w-4 h-4 shrink-0" />
                 ) : (
                   <AlertTriangle className="w-4 h-4 shrink-0" />
                 )}
-                <span>{formFeedback.text}</span>
+                <span>{currentFeedback.text}</span>
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-[12px]">
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Site Code</span>
-                <input
-                  type="text"
-                  required
-                  value={siteDraft.siteCode}
-                  onChange={(e) => setSiteDraft({ ...siteDraft, siteCode: e.target.value })}
-                  placeholder="e.g. JKT-CTR-009"
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Site Name</span>
-                <input
-                  type="text"
-                  required
-                  value={siteDraft.siteName}
-                  onChange={(e) => setSiteDraft({ ...siteDraft, siteName: e.target.value })}
-                  placeholder="Tower name"
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Region</span>
-                <input
-                  type="text"
-                  required
-                  value={siteDraft.region}
-                  onChange={(e) => setSiteDraft({ ...siteDraft, region: e.target.value })}
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Technology</span>
-                <select
-                  value={siteDraft.technology}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, technology: e.target.value as RfTechnology })
+            {formFields.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 text-[12px]">
+                {formFields.map((field) => {
+                  const val = getFieldValue(field);
+                  const dt = field.dataType;
+                  if (dt === 'Boolean') {
+                    return (
+                      <label
+                        key={field.name}
+                        className="flex items-center gap-2 pt-5 text-[#374151] font-medium cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(val)}
+                          onChange={(e) => setFieldValue(field.name, e.target.checked)}
+                          className="w-4 h-4 accent-[#0052CC]"
+                        />
+                        <span>
+                          {field.name}
+                          {field.isMandatory ? ' *' : ''}
+                        </span>
+                      </label>
+                    );
                   }
-                  className="w-full h-8 px-2 border border-[#D1D5DB] rounded-[3px] bg-white focus:outline-none focus:border-[#0052CC]"
-                >
-                  <option value="5G NR">5G NR</option>
-                  <option value="4G LTE">4G LTE</option>
-                  <option value="LoRaWAN">LoRaWAN</option>
-                </select>
-              </label>
+                  const inputType =
+                    dt === 'Integer' || dt === 'LongInteger' || dt === 'Decimal' || dt === 'Currency'
+                      ? 'number'
+                      : dt === 'Date'
+                      ? 'date'
+                      : dt === 'DateTime'
+                      ? 'datetime-local'
+                      : field.name.toLowerCase().includes('email')
+                      ? 'email'
+                      : 'text';
+                  return (
+                    <label key={field.name} className="block">
+                      <span className="block font-medium text-[#374151] mb-1">
+                        {field.name}
+                        {field.isMandatory ? <span className="text-[#DC2626] ml-0.5">*</span> : null}
+                      </span>
+                      <input
+                        type={inputType}
+                        step={dt === 'Decimal' || dt === 'Currency' ? '0.01' : undefined}
+                        required={Boolean(field.isMandatory)}
+                        value={val === null || val === undefined ? '' : String(val)}
+                        onChange={(e) => setFieldValue(field.name, e.target.value)}
+                        placeholder={`Enter ${field.name}...`}
+                        className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] focus:outline-none focus:border-[#0052CC]"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            ) : (!widget.children || widget.children.length === 0) ? (
+              <div className="border border-dashed border-[#D1D5DB] rounded-[3px] p-4 text-center text-[11.5px] text-[#6B7280] bg-[#FAFAFA]">
+                Bind a Record source (Entity, Structure, Screen Variable, or FetchData output) in Properties → <strong>Record / Data Source</strong>, or drop Input widgets here.
+              </div>
+            ) : null}
 
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Latitude</span>
-                <input
-                  type="number"
-                  step="0.0001"
-                  required
-                  value={siteDraft.latitude}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, latitude: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Longitude</span>
-                <input
-                  type="number"
-                  step="0.0001"
-                  required
-                  value={siteDraft.longitude}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, longitude: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Frequency (MHz)</span>
-                <input
-                  type="number"
-                  required
-                  value={siteDraft.frequencyMhz}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, frequencyMhz: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Tx Power (dBm)</span>
-                <input
-                  type="number"
-                  step="0.5"
-                  required
-                  value={siteDraft.txPowerDbm}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, txPowerDbm: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Antenna Gain (dBi)</span>
-                <input
-                  type="number"
-                  step="0.1"
-                  required
-                  value={siteDraft.antennaGainDbi}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, antennaGainDbi: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Tower Height (m)</span>
-                <input
-                  type="number"
-                  required
-                  value={siteDraft.antennaHeightM}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, antennaHeightM: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Azimuth (°)</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="360"
-                  required
-                  value={siteDraft.azimuthDeg}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, azimuthDeg: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Beamwidth (°)</span>
-                <input
-                  type="number"
-                  min="15"
-                  max="360"
-                  required
-                  value={siteDraft.beamwidthDeg}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, beamwidthDeg: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Clutter Model</span>
-                <select
-                  value={siteDraft.clutterType}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, clutterType: e.target.value as RfClutterType })
-                  }
-                  className="w-full h-8 px-2 border border-[#D1D5DB] rounded-[3px] bg-white focus:outline-none focus:border-[#0052CC]"
-                >
-                  <option value="Urban">Urban</option>
-                  <option value="Suburban">Suburban</option>
-                  <option value="Rural">Rural</option>
-                </select>
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Operational Status</span>
-                <select
-                  value={siteDraft.status}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, status: e.target.value as RfSiteStatus })
-                  }
-                  className="w-full h-8 px-2 border border-[#D1D5DB] rounded-[3px] bg-white focus:outline-none focus:border-[#0052CC]"
-                >
-                  <option value="Active">Active</option>
-                  <option value="Maintenance">Maintenance</option>
-                  <option value="Planned">Planned</option>
-                </select>
-              </label>
-
-              <label className="block">
-                <span className="block font-medium text-[#374151] mb-1">Traffic Load (%)</span>
-                <input
-                  type="number"
-                  min="0"
-                  max="100"
-                  required
-                  value={siteDraft.trafficLoadPct}
-                  onChange={(e) =>
-                    setSiteDraft({ ...siteDraft, trafficLoadPct: Number(e.target.value) })
-                  }
-                  className="w-full h-8 px-2.5 border border-[#D1D5DB] rounded-[3px] font-mono focus:outline-none focus:border-[#0052CC]"
-                />
-              </label>
-            </div>
+            {widget.children && widget.children.length > 0 && (
+              <div className="space-y-3">
+                {widget.children.map((ch) => renderWidget(ch))}
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E5E7EB]">
               <button
@@ -1441,8 +1858,8 @@ export function ScreenCanvas({
                 className="h-9 px-4 bg-[#0052CC] hover:bg-[#0747A6] text-white text-[12.5px] font-semibold rounded-[3px] cursor-pointer disabled:opacity-60"
               >
                 {formSaving
-                  ? 'Saving to PostgreSQL...'
-                  : String(widget.props.submitLabel || 'Save RF Site')}
+                  ? 'Saving...'
+                  : String(widget.props.submitLabel || (activeEditId ? 'Update Record' : 'Submit'))}
               </button>
             </div>
           </form>
@@ -1548,7 +1965,7 @@ export function ScreenCanvas({
           >
             <div className="px-3 py-1.5 bg-[#F8F9FA] border-b border-[#E5E7EB] flex items-center justify-between text-[11px]">
               <span className="font-semibold text-[#374151]">
-                {String(widget.props.title || widget.name)}
+                {String(widget.props.title || (sourceLabel && sourceLabel !== 'No Source' ? sourceLabel : widget.name))}
               </span>
               <span className="font-mono text-[#0F766E]">
                 {fetchLoading ? 'Loading OnReady...' : `${sourceLabel} (${items.length})`}

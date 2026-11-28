@@ -1587,6 +1587,21 @@ export function RightInspector({
                   };
                   return (
                     <div className="p-2.5 space-y-2 bg-[#FAFAFA]">
+                      <div>
+                        <label className="block text-[11px] text-[#6B7280] mb-1">Title</label>
+                        <input
+                          type="text"
+                          value={String(selectedWidget.props.title || '')}
+                          onChange={(e) =>
+                            onUpdateWidget({
+                              ...selectedWidget,
+                              props: { ...selectedWidget.props, title: e.target.value },
+                            })
+                          }
+                          placeholder="Auto from iterable source"
+                          className="w-full h-7 px-2 text-[11.5px] bg-white border border-[#D1D5DB] rounded-[2px] focus:outline-none focus:border-[#0052CC]"
+                        />
+                      </div>
                       <div className="text-[11px] font-semibold text-[#1E3A8A]">
                         Iterable Source (List / Table Data)
                       </div>
@@ -1681,6 +1696,213 @@ export function RightInspector({
                           />
                         </div>
                       )}
+                    </div>
+                  );
+                })()}
+
+                {selectedWidget.type === 'form' && selectedWidget.props.mode !== 'auth-card' && (() => {
+                  const screenFetchRecordOutputs = actions
+                    .filter((a) => a.screenId === activeScreenId && a.scope === 'fetch_data')
+                    .flatMap((fa) =>
+                      fa.parameters
+                        .filter((p) => p.direction === 'output')
+                        .map((p) => ({
+                          value: `expr:${fa.name}.${p.name}`,
+                          label: `FetchData: ${fa.name}.${p.name} (${formatDataTypeLabel(p.dataType, p.typeSpec)})`,
+                        }))
+                    );
+                  const screenVarsList = (activeScreen?.variables || []).map((v) => ({
+                    value: `var:${v.name}`,
+                    label: `Screen Var: ${v.name} (${formatDataTypeLabel(v.dataType, v.typeSpec)})`,
+                  }));
+                  const currentEntityId = selectedWidget.binding?.entityId || '';
+                  const currentStructureId = selectedWidget.binding?.structureId || '';
+                  const currentVar = selectedWidget.binding?.variableName || '';
+                  const currentExpr = String(
+                    selectedWidget.binding?.sourceExpression ||
+                      selectedWidget.props.sourceExpression ||
+                      ''
+                  );
+                  const dropdownValue = currentEntityId
+                    ? `entity:${currentEntityId}`
+                    : currentStructureId
+                    ? `structure:${currentStructureId}`
+                    : currentVar
+                    ? `var:${currentVar}`
+                    : currentExpr && screenFetchRecordOutputs.some((o) => o.value === `expr:${currentExpr}`)
+                    ? `expr:${currentExpr}`
+                    : '';
+
+                  return (
+                    <div className="p-2.5 space-y-2 bg-[#FAFAFA] border-b border-[#E5E7EB]">
+                      <div>
+                        <label className="block text-[11px] text-[#6B7280] mb-1">Form Title</label>
+                        <input
+                          type="text"
+                          value={String(selectedWidget.props.title || '')}
+                          onChange={(e) =>
+                            onUpdateWidget({
+                              ...selectedWidget,
+                              props: { ...selectedWidget.props, title: e.target.value },
+                            })
+                          }
+                          placeholder="Auto from bound record"
+                          className="w-full h-7 px-2 text-[11.5px] bg-white border border-[#D1D5DB] rounded-[2px] focus:outline-none focus:border-[#0052CC]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#6B7280] mb-1">Submit Button Label</label>
+                        <input
+                          type="text"
+                          value={String(selectedWidget.props.submitLabel || 'Submit')}
+                          onChange={(e) =>
+                            onUpdateWidget({
+                              ...selectedWidget,
+                              props: { ...selectedWidget.props, submitLabel: e.target.value },
+                            })
+                          }
+                          className="w-full h-7 px-2 text-[11.5px] bg-white border border-[#D1D5DB] rounded-[2px] focus:outline-none focus:border-[#0052CC]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#1E3A8A] mb-1">
+                          Record / Data Source
+                        </label>
+                        <select
+                          value={dropdownValue}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            const nextBinding = { ...(selectedWidget.binding || {}) };
+                            delete nextBinding.entityId;
+                            delete nextBinding.structureId;
+                            delete nextBinding.variableName;
+                            delete nextBinding.sourceExpression;
+                            if (val.startsWith('entity:')) {
+                              nextBinding.entityId = val.slice(7);
+                            } else if (val.startsWith('structure:')) {
+                              nextBinding.structureId = val.slice(10);
+                            } else if (val.startsWith('var:')) {
+                              nextBinding.variableName = val.slice(4);
+                              nextBinding.sourceExpression = val.slice(4);
+                            } else if (val.startsWith('expr:')) {
+                              nextBinding.sourceExpression = val.slice(5);
+                            }
+                            onUpdateWidget({
+                              ...selectedWidget,
+                              props: {
+                                ...selectedWidget.props,
+                                sourceExpression: nextBinding.sourceExpression || '',
+                              },
+                              binding: nextBinding,
+                            });
+                          }}
+                          className="w-full h-7 px-2 text-[11px] bg-white border border-[#D1D5DB] rounded-[2px]"
+                        >
+                          <option value="">(Unbound / Child Widgets Only)</option>
+                          <optgroup label="Database Entities (Auto CRUD)">
+                            {entities.map((en) => (
+                              <option key={en.id} value={`entity:${en.id}`}>
+                                Entity: {en.name}
+                              </option>
+                            ))}
+                          </optgroup>
+                          {structures.length > 0 && (
+                            <optgroup label="Structures (DTOs)">
+                              {structures.map((st) => (
+                                <option key={st.id} value={`structure:${st.id}`}>
+                                  Structure: {st.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {screenVarsList.length > 0 && (
+                            <optgroup label="Screen Variables / Input Params">
+                              {screenVarsList.map((v) => (
+                                <option key={v.value} value={v.value}>
+                                  {v.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {screenFetchRecordOutputs.length > 0 && (
+                            <optgroup label="Screen FetchData Outputs">
+                              {screenFetchRecordOutputs.map((o) => (
+                                <option key={o.value} value={o.value}>
+                                  {o.label}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#6B7280] mb-1">
+                          Record Expression (optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={currentExpr}
+                          onChange={(e) => {
+                            const expr = e.target.value;
+                            onUpdateWidget({
+                              ...selectedWidget,
+                              props: { ...selectedWidget.props, sourceExpression: expr },
+                              binding: {
+                                ...(selectedWidget.binding || {}),
+                                entityId: undefined,
+                                structureId: undefined,
+                                variableName: undefined,
+                                sourceExpression: expr,
+                              },
+                            });
+                          }}
+                          placeholder='e.g. FetchUser.Current or {"Name":"..."}'
+                          className="w-full h-7 px-2 text-[11px] font-mono bg-white border border-[#D1D5DB] rounded-[2px] focus:outline-none focus:border-[#0052CC]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-[#6B7280] mb-1">
+                          OnSubmit Screen Action
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <select
+                            value={selectedWidget.onClickActionId || ''}
+                            onChange={(e) => {
+                              if (e.target.value === '__create_new__' && onOpenOrCreateButtonAction) {
+                                onOpenOrCreateButtonAction(selectedWidget);
+                              } else {
+                                onUpdateWidget({
+                                  ...selectedWidget,
+                                  onClickActionId: e.target.value || undefined,
+                                });
+                              }
+                            }}
+                            className="flex-1 h-7 px-1.5 text-[11px] bg-white border border-[#D1D5DB] rounded-[2px]"
+                          >
+                            <option value="">(Direct Save Only)</option>
+                            {onOpenOrCreateButtonAction && (
+                              <option value="__create_new__">+ (New Screen Action)</option>
+                            )}
+                            {actions
+                              .filter((a) => a.scope === 'client')
+                              .map((a) => (
+                                <option key={a.id} value={a.id}>
+                                  {a.screenId ? 'Screen: ' : 'Client: '}
+                                  {a.name}
+                                </option>
+                              ))}
+                          </select>
+                          {onOpenOrCreateButtonAction && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenOrCreateButtonAction(selectedWidget)}
+                              className="h-7 px-2 text-[10.5px] font-medium text-[#0052CC] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-[2px] cursor-pointer shrink-0"
+                            >
+                              {selectedWidget.onClickActionId ? 'Flow' : '+ New'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   );
                 })()}

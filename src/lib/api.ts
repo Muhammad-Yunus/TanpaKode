@@ -183,6 +183,20 @@ export const api = {
       }
     );
   },
+  updateEntityRecord(
+    appId: string,
+    entityId: string,
+    recordId: string,
+    data: Record<string, unknown>
+  ) {
+    return apiFetch<{ record: TkEntityRecord }>(
+      `/api/apps/${appId}/entities/${entityId}/records/${recordId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ data }),
+      }
+    );
+  },
   deleteEntityRecord(appId: string, entityId: string, recordId: string) {
     return apiFetch<{ ok: boolean }>(
       `/api/apps/${appId}/entities/${entityId}/records/${recordId}`,
