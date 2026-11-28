@@ -2,7 +2,7 @@
 
 # TanpaKode
 
-**Visual No-Code Application Studio for Full-Stack Dashboards, Server & Client Logic Flows, PostgreSQL Data Modeling, and RF Coverage Analytics**
+**Visual No-Code Application Studio for Full-Stack Dashboards, Server & Client Logic Flows, and PostgreSQL Data Modeling**
 
 [![React](https://img.shields.io/badge/React-19.0-149ECA?style=for-the-badge&logo=react&logoColor=white)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -12,7 +12,7 @@
 [![Drizzle ORM](https://img.shields.io/badge/Drizzle_ORM-0.45-C5F74F?style=for-the-badge&logo=drizzle&logoColor=111827)](https://orm.drizzle.team/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-4.3-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
 
-`Drag-and-Drop UI Builder` · `Screen Actions & FetchData (OnReady)` · `Visual Logic Flows` · `Parameterized PostgreSQL Queries` · `COST-231 Hata RF Overlay`
+`Drag-and-Drop UI Builder` · `Screen Actions & FetchData (OnReady)` · `Visual Logic Flows` · `Parameterized PostgreSQL Queries` · `Responsive Live Preview`
 
 </div>
 
@@ -41,11 +41,10 @@
 
 ## Key Capabilities
 
-- **Interface Designer (`Interface`)**: Drag-and-drop widget palette (`Container`, `If`, `Text`, `Expression`, `Table`, `List`, `Form`, `Input`, `Dropdown`, `Button`, `KPI Card`, `Chart`, `RF Map`), responsive Desktop/Tablet/Mobile viewport switching, comprehensive CSS inspector, and one-click **Button → Screen Action** binding.
+- **Interface Designer (`Interface`)**: Drag-and-drop widget palette (`Container`, `If`, `Text`, `Expression`, `Table`, `List`, `Form`, `Input`, `Dropdown`, `Button`, `KPI Card`, `Chart`, `Map`), responsive Desktop/Tablet/Mobile viewport switching, comprehensive CSS inspector, and one-click **Button → Screen Action** binding.
 - **Screen Data Lifecycle (`FetchData` OnReady)**: Declarative server-backed `FetchData` actions attached to individual screens that automatically execute on Screen Ready, populate iterable `List` and `Table` widgets, and re-run on `Refresh Data` events.
 - **Visual Logic Orchestration (`Logic`)**: Snap-to-wire flowchart canvas supporting `Client Actions`, `Server Actions`, `Screen Actions`, and `FetchData` with typed `Input`, `Output`, and `Local` variables (`Text`, `Integer`, `Decimal`, `Boolean`, `DateTime`, `Identifier`, `Record`, `RecordList`), `Aggregate` parameter binding, `If`/`Switch` branching, `For Each` iteration, `JSON Serialize`/`Deserialize`, and step-by-step trace debugging.
 - **Data Abstraction & Query Builder (`Data`)**: Visual Entity & Relationship modeling backed by PostgreSQL + Drizzle ORM, reusable DTO `Structures`, live record CRUD editor, and parameterized `Aggregates` (`@Filter`, `@Limit`, joins, sorts).
-- **RF Coverage Physics Engine**: Real-time link-budget & propagation calculations (Free-Space Path Loss, COST-231 Hata clutter loss, antenna horizontal azimuth/beamwidth sector gain, and RSRP signal heatmap contours).
 
 ---
 
@@ -63,7 +62,7 @@ tanpakode/
 │   │   ├── DataModelCanvas.tsx          # ERD canvas, entity attributes, DTOs, query builder
 │   │   ├── DataTypePicker.tsx           # Primitive, Structure, Record & RecordList picker
 │   │   ├── LogicFlowCanvas.tsx          # Snap-to-wire logic flowchart & debugger canvas
-│   │   ├── RfCoverageMap.tsx            # Interactive RF site map & coverage contour overlay
+│   │   ├── RfCoverageMap.tsx            # Interactive geographic map widget component
 │   │   ├── RightInspector.tsx           # Multi-tab element tree, CSS styles & property panel
 │   │   ├── ScreenCanvas.tsx             # Responsive screen designer & interactive preview
 │   │   └── StudioIcons.tsx              # Studio-native SVG iconography
@@ -71,11 +70,11 @@ tanpakode/
 │   │   ├── bootstrap.ts                 # Database schema bootstrap & connection checks
 │   │   ├── index.ts                     # Drizzle ORM + postgres-js client configuration
 │   │   ├── schema.ts                    # PostgreSQL schema (users, sessions, apps, screens, etc.)
-│   │   └── starterTemplate.ts           # Default multi-screen RF workspace & FetchData seeder
+│   │   └── starterTemplate.ts           # Default multi-screen starter workspace & FetchData seeder
 │   ├── lib/
 │   │   ├── api.ts                       # Typed REST API client with Bearer token auth
 │   │   ├── logicEngine.ts               # Client-side visual flowchart & expression evaluator
-│   │   └── rfPhysics.ts                 # COST-231 Hata, FSPL & antenna radiation calculations
+│   │   └── rfPhysics.ts                 # Spatial overlay & geospatial calculation helpers
 │   ├── types/
 │   │   └── tanpakode.ts                 # Core TypeScript domain models & DTO definitions
 │   ├── App.tsx                          # Studio shell, state orchestration & OnReady runner
@@ -101,7 +100,6 @@ flowchart LR
     subgraph Client ["Browser — TanpaKode Studio & Live Preview (React 19)"]
         UI["Interface Designer\n(ScreenCanvas & RightInspector)"]
         LE["Client Logic Engine\n(logicEngine.ts)"]
-        RF["RF Physics Engine\n(rfPhysics.ts)"]
         API["Typed API Client\n(lib/api.ts)"]
     end
 
@@ -115,11 +113,10 @@ flowchart LR
     subgraph DB ["PostgreSQL + Drizzle ORM"]
         META["Studio Metadata\n(tk_apps, tk_screens, tk_actions)"]
         DATA["Domain Models\n(tk_entities, tk_structures, tk_queries, tk_entity_records)"]
-        TELEM["RF & Release Snapshots\n(tk_rf_sites, tk_deployments, users, sessions)"]
+        REL["Release & Auth Tables\n(tk_deployments, users, sessions)"]
     end
 
     UI -->|"OnReady / Button Click"| LE
-    UI -->|"Coverage Grid"| RF
     LE -->|"Run Server Action / FetchData"| API
     API -->|"Bearer JWT + JSON"| AUTH
     AUTH --> ACT
@@ -127,21 +124,21 @@ flowchart LR
     ACT --> QRY
     ACT --> META
     QRY --> DATA
-    ACT --> TELEM
+    ACT --> REL
 ```
 
 ### Architectural Layers
 
 1. **Client Studio & Runtime Engine (`src/`)**
    - Renders the 4-domain IDE (`Processes`, `Interface`, `Logic`, `Data`) and switches seamlessly into **Interactive Preview**.
-   - Automatically triggers Screen `FetchData` actions via `/api/apps/:appId/actions/:actionId/execute` on Screen Ready and passes resolved outputs (`SiteList`, `TotalCount`, etc.) into iterable `List`, `Table`, and `Expression` widgets without `eval()`.
+   - Automatically triggers Screen `FetchData` actions via `/api/apps/:appId/actions/:actionId/execute` on Screen Ready and passes resolved outputs (`DataList`, `TotalCount`, etc.) into iterable `List`, `Table`, and `Expression` widgets without `eval()`.
 2. **Express API & Security Layer (`server.ts`)**
    - Secures all workspace endpoints with `requireAuth` (HMAC-signed session tokens validated against `sessions` table) and `requireOwnedApp` tenant isolation.
    - Validates incoming payloads using `zod` schemas and uses parameterized Drizzle ORM queries across all endpoints.
 3. **Server Action & Aggregate Execution Engine (`server.ts`)**
    - Traverses stored visual flow graphs (`Start → Aggregate / Assign / If / Switch / Run Server Action → End`) server-side for `server` and `fetch_data` scopes, ensuring database filters, parameters, and mutations remain authoritative.
 4. **PostgreSQL Persistence Layer (`src/db/`)**
-   - Stores users, hashed credentials (`scrypt` + per-user salt), multi-screen UI trees, logic graphs, entity schemas, DTO structures, dynamic records, RF sites, and versioned deployment snapshots (`tk_deployments`).
+   - Stores users, hashed credentials (`scrypt` + per-user salt), multi-screen UI trees, logic graphs, entity schemas, DTO structures, dynamic records, and versioned deployment snapshots (`tk_deployments`).
 
 ---
 
